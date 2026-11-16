@@ -1,0 +1,182 @@
+# Toggle between a Gardener shoot and its control plane in a split iTerm2 pane.
+#
+# In Gardener, the control plane of a shoot lives in the namespace
+# `shoot--<project>--<shoot>` of the seed. `gardenctl target control-plane`
+# (alias `gtc`) switches the target from the shoot to that namespace,
+# `gardenctl target unset control-plane` (`gtc-`) switches back. This plugin does
+# the same from inside k9s, but instead of replacing what you are looking at it
+# opens a new k9s in a split pane and leaves the current one untouched.
+#
+# Where to go is decided by the namespace of the highlighted row (in the
+# `:namespaces` view: the highlighted namespace itself):
+#
+#   1. It looks like `shoot--<project>--<shoot>`: you are on a seed, looking at
+#      the control plane of that shoot. The new pane targets the shoot itself.
+#      This works whatever gardenctl targets (a seed, or a shoot that is a seed
+#      hosting other shoots), because the namespace says which shoot you mean.
+#   2. Any other namespace (or none, e.g. for cluster-scoped resources), and
+#      gardenctl targets a shoot: the new pane targets the control plane of that
+#      shoot, and k9s starts in the namespace `shoot--<project>--<shoot>`.
+#   3. Any other namespace, but gardenctl already targets a control plane: the
+#      new pane targets the shoot of that control plane.
+#   4. Anything else (e.g. only a seed is targeted and no control plane
+#      namespace is highlighted): nothing to switch, the plugin says so.
+#
+# How it works: gardenctl keeps one target per terminal session (identified by
+# $GCTL_SESSION_ID, or else $TERM_SESSION_ID), so the new pane starts without a
+# target. The plugin reads the current target with `gardenctl target view`,
+# splits the pane that k9s runs in (found via $ITERM_SESSION_ID) and types
+#   gardenctl target --garden G --project P --shoot S [--control-plane]
+# followed by `kubectl-env` and `k9s [-n <namespace>]` into the new pane.
+#
+# The pane is created with iTerm2's "Split Horizontally" (horizontal divider,
+# new pane below). To get side-by-side panes, change `split horizontally` to
+# `split vertically` in the AppleScript below.
+#
+# Notes:
+#   - The access level (admin/viewer) of the new pane is gardenctl's default,
+#     not the one of the pane you came from.
+#   - The first time, macOS asks whether iTerm2 may control iTerm2.
+#   - If k9s exits in the new pane you are back at your shell prompt.
+#
+# Requires: iTerm2 (macOS), gardenctl, jq, osascript, k9s, bash
+gardener-controlplane-split:
+  shortCut: Shift-Y
+  confirm: false
+  description: Open shoot <-> control plane in a split iTerm2 pane
+  scopes:
+    - all
+  command: bash
+  background: false
+  args:
+    - -c
+    - |
+      fail() {
+        echo "gardener-controlplane-split: $*"
+        read -r -p "Press enter to continue"
+        exit 1
+      }
+
+      [ -n "${ITERM_SESSION_ID:-}" ] || fail "must run inside iTerm2 (ITERM_SESSION_ID is not set)"
+      for tool in gardenctl jq osascript; do
+        command -v "$tool" >/dev/null 2>&1 || fail "'$tool' not found in PATH"
+      done
+
+      # gardenctl resolves the session the same way as in this k9s' shell, since
+      # the plugin inherits GCTL_SESSION_ID / TERM_SESSION_ID from k9s.
+      target="$(gardenctl target view -o json 2>&1)" || fail "gardenctl target view failed: $target"
+      field() { printf '%s' "$target" | jq -r ".$1 // empty"; }
+      garden="$(field garden)"
+      project="$(field project)"
+      seed="$(field seed)"
+      shoot="$(field shoot)"
+      controlplane="$(field controlPlane)"
+
+      [ -n "$garden" ] || fail "gardenctl has no target in this terminal session (is k9s using a gardenctl kubeconfig?)"
+
+      # Namespace of the highlighted row; in the :namespaces view that is the row itself.
+      # $1..$3 are NAMESPACE, NAME and RESOURCE_NAME, passed as separate arguments below.
+      if [ "$3" = "namespaces" ]; then
+        ns="$2"
+      else
+        ns="$1"
+      fi
+
+      # What the new pane should target (new_cp=true for the control plane), and
+      # the namespace its k9s should start in.
+      new_project=""
+      new_seed=""
+      new_shoot=""
+      new_cp=""
+      new_ns=""
+
+      case "$ns" in
+        shoot--*--?*)
+          rest="${ns#shoot--}"
+          new_project="${rest%%--*}"
+          new_shoot="${rest#*--}"
+          ;;
+      esac
+
+      if [ -n "$new_project" ] && [ -n "$new_shoot" ]; then
+        : # 1. looking at a shoot's control plane namespace -> go to that shoot
+      elif [ -n "$shoot" ] && [ -z "$controlplane" ]; then
+        # 2. on a shoot -> go to its control plane
+        new_project="$project"
+        new_seed="$seed"
+        new_shoot="$shoot"
+        new_cp="true"
+        # Without a project (shoot addressed via its seed) the namespace is unknown;
+        # k9s then uses the namespace from the kubeconfig.
+        [ -n "$project" ] && new_ns="shoot--$project--$shoot"
+      elif [ -n "$shoot" ]; then
+        # 3. on a control plane, but not in a control plane namespace -> go to its shoot
+        new_project="$project"
+        new_seed="$seed"
+        new_shoot="$shoot"
+      else
+        fail "nothing to switch: no shoot is targeted and the highlighted namespace '$ns' is not a shoot control plane namespace (shoot--<project>--<shoot>)"
+      fi
+
+      # These values end up in a command typed into a shell: allow DNS-like names only.
+      for v in "$garden" "$new_project" "$new_seed" "$new_shoot" "$new_ns"; do
+        case "$v" in
+          *[!A-Za-z0-9._-]*) fail "refusing unexpected characters in target: $v" ;;
+        esac
+      done
+
+      # A shoot is addressed via its project, or via its seed.
+      if [ -n "$new_project" ]; then
+        scope="--project $new_project"
+      elif [ -n "$new_seed" ]; then
+        scope="--seed $new_seed"
+      else
+        fail "target has neither project nor seed"
+      fi
+
+      flag=""
+      [ -n "$new_cp" ] && flag=" --control-plane"
+      k9s_args=""
+      [ -n "$new_ns" ] && k9s_args=" -n $new_ns"
+
+      # bash -c, so this works regardless of the user's login shell. GCTL_SESSION_ID
+      # is unset so that the pane's own TERM_SESSION_ID defines the gardenctl session
+      # (otherwise a GCTL_SESSION_ID exported by the rc file would be shared with
+      # the original pane and retarget it as well).
+      inner="unset GCTL_SESSION_ID; gardenctl target --garden $garden $scope --shoot $new_shoot$flag && eval \"\$(gardenctl kubectl-env bash)\" && k9s$k9s_args"
+      cmd="bash -c '$inner'"
+
+      read -r -d '' script <<'APPLESCRIPT'
+      on run argv
+        set sessionId to item 1 of argv
+        set paneCommand to item 2 of argv
+        tell application "iTerm2"
+          set sourceSession to missing value
+          repeat with w in windows
+            repeat with t in tabs of w
+              repeat with s in sessions of t
+                if (unique id of s) is sessionId then set sourceSession to s
+              end repeat
+            end repeat
+          end repeat
+          if sourceSession is missing value then set sourceSession to current session of current window
+          tell sourceSession
+            set newSession to (split horizontally with same profile)
+          end tell
+          tell newSession
+            select
+            write text paneCommand
+          end tell
+        end tell
+      end run
+      APPLESCRIPT
+
+      osascript -e "$script" "${ITERM_SESSION_ID#*:}" "$cmd" || fail "could not split the iTerm2 pane"
+    # k9s does not export its variables to the plugin process, it only substitutes
+    # $NAME-style words in the arguments as plain text. Passing them as separate
+    # arguments (instead of using them in the script above) makes them positional
+    # parameters $1..$3 of the script: bash never parses them as code.
+    - gardener-controlplane-split
+    - $NAMESPACE
+    - $NAME
+    - $RESOURCE_NAME

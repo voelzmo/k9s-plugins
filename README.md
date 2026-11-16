@@ -12,6 +12,7 @@ k9s configuration.
 | [`secret-decode-brotli`](plugins/secret-decode-brotli.yaml) | `Shift-B` | `secrets` | Decompress and show brotli-compressed entries of a Secret |
 | [`blame`](plugins/blame.yaml) | `Shift-M` | `all` | Show who last modified each field of the selected resource (via `managedFields`) |
 | [`node-shell`](plugins/node-shell.yaml) | `Shift-H` | `nodes` | Open a root shell on the selected node using a configurable (e.g. signed) image |
+| [`gardener-controlplane-split`](plugins/gardener-controlplane-split.yaml) | `Shift-Y` | `all` | Open the control plane of a Gardener shoot (or vice versa) in a new k9s in a split iTerm2 pane |
 
 ### secret-decode-certs
 
@@ -104,21 +105,79 @@ The plugin is marked `dangerous`, so k9s doesn't run it in read-only mode.
 
 **Requires:** `kubectl`, `kubectl-node-shell` (`kubectl krew install node-shell`), `jq`.
 
+### gardener-controlplane-split
+
+In Gardener, the control plane of a shoot runs in the namespace
+`shoot--<project>--<shoot>` of the seed. `gardenctl` switches between the two
+with `gardenctl target control-plane` (`gtc`) and
+`gardenctl target unset control-plane` (`gtc-`). Press `Shift-Y` in k9s, in any
+view, to get the same switch in a new k9s in a split pane, without losing your
+current k9s.
+
+Where it goes depends on the namespace of the highlighted row (in the
+`:namespaces` view: the highlighted namespace itself), because that tells what
+you are looking at:
+
+| Highlighted namespace | `gardenctl` targets | New pane |
+| --------------------- | ------------------- | -------- |
+| `shoot--<project>--<shoot>` | anything (seed, shoot, control plane) | the **shoot** `<project>/<shoot>` |
+| any other, or none (e.g. a node) | a shoot | the shoot's **control plane**, k9s starting in `shoot--<project>--<shoot>` |
+| any other, or none | a control plane | the **shoot** of that control plane |
+| any other, or none | only a seed | nothing to switch, the plugin says so |
+
+The first row is what makes this work on seeds: a seed hosts many shoots, and
+the namespace says which one you mean. This includes a shoot that is itself a
+seed (managed seed) and hosts other shoots. When no namespace helps, the
+`gardenctl` target decides.
+
+`gardenctl` keeps one target per terminal session (`GCTL_SESSION_ID`, or else
+`TERM_SESSION_ID`), and every iTerm2 pane is its own session, so the new pane
+starts without a target. The plugin reads the current target with
+`gardenctl target view`, splits the pane k9s runs in and types the equivalent of
+
+```sh
+gardenctl target --garden <garden> --project <project> --shoot <shoot> [--control-plane]
+eval "$(gardenctl kubectl-env bash)"
+k9s [-n shoot--<project>--<shoot>]
+```
+
+into it. The namespace is passed explicitly because k9s remembers the last used
+namespace per context. Shoots that `gardenctl` addresses via a seed instead of a
+project are handled too, but then the control plane namespace can't be derived
+and k9s starts in the namespace from the kubeconfig.
+
+If k9s isn't running against a cluster targeted by `gardenctl`, there is nothing
+to switch, and the plugin says so.
+
+The split is iTerm2's "Split Horizontally" (horizontal divider, new pane below).
+For side-by-side panes change `split horizontally` to `split vertically` in the
+AppleScript inside the plugin file. The access level (admin/viewer) of the new
+pane is `gardenctl`'s default, not the one of the pane you came from. The first
+time you use it, macOS asks whether iTerm2 may control iTerm2.
+
+**Requires:** iTerm2 on macOS, `gardenctl`, `jq`, `osascript`, `k9s`.
+
 ## Shortcuts
 
 Shortcuts used here: `Shift-B` (brotli), `Shift-C` (certs), `Shift-H`
-(node-shell), `Shift-M` (blame). In k9s v0.51.0 none of them is bound by a
-built-in view where these plugins apply. Check before adding a plugin: k9s skips a plugin whose key is already
+(node-shell), `Shift-M` (blame), `Shift-Y` (gardener-controlplane-split). In
+k9s v0.51.0 none of them is bound by a built-in view where these plugins apply.
+(`Shift-G`, the obvious choice for Gardener, is not available: it is "Goto
+Bottom".) Check before adding a plugin: k9s skips a plugin whose key is already
 taken and shows `Plugins load failed!` instead (unless the plugin sets
 `override: true`). Plugins from other collections, such as the ones bundled in
 the k9s repo, may use the same keys. For example, `argocd.yaml` and
-`kubectl-get-in-shell.yaml` both use `Shift-B`, and `eks-node-viewer.yaml`
-uses `Shift-X` on nodes.
+`kubectl-get-in-shell.yaml` both use `Shift-B`, `eks-node-viewer.yaml` uses
+`Shift-X` on nodes, and `argocd.yaml` uses `Shift-Y` on applications (clashing
+with `gardener-controlplane-split`). The Gardener plugin applies to all views, so
+in those views you cannot install both.
 
 ## Limitations
 
 k9s only binds plugin shortcuts in list views (and the xray tree), not inside a
 resource's YAML, describe or decode view. Use the shortcuts from the list.
+Plugins also only run while a row is highlighted: on an empty list k9s ignores
+the key press.
 
 ## Installation
 
