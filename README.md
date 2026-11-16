@@ -13,6 +13,7 @@ k9s configuration.
 | [`blame`](plugins/blame.yaml) | `Shift-M` | `all` | Show who last modified each field of the selected resource (via `managedFields`) |
 | [`node-shell`](plugins/node-shell.yaml) | `Shift-H` | `nodes` | Open a root shell on the selected node using a configurable (e.g. signed) image |
 | [`gardener-controlplane-split`](plugins/gardener-controlplane-split.yaml) | `Shift-Y` | `all` | Open the control plane of a Gardener shoot (or vice versa) in a new k9s in a split iTerm2 pane |
+| [`gardener-shell-split`](plugins/gardener-shell-split.yaml) | `Shift-T` | `all` | Open a shell at the current `gardenctl` target in a split iTerm2 pane |
 
 ### secret-decode-certs
 
@@ -157,20 +158,53 @@ time you use it, macOS asks whether iTerm2 may control iTerm2.
 
 **Requires:** iTerm2 on macOS, `gardenctl`, `jq`, `osascript`, `k9s`.
 
+### gardener-shell-split
+
+Press `Shift-T` (for terminal) in k9s, in any view, to get a shell in a split pane with
+`kubectl` pointing at the cluster k9s is showing: the garden, a seed, a shoot or
+a shoot's control plane, whatever `gardenctl` currently targets.
+
+It is the shell counterpart to `gardener-controlplane-split`: the same split and
+the same replaying of the target, but it doesn't switch between shoot and
+control plane, and it types the commands into your own interactive shell instead
+of starting k9s:
+
+```sh
+gardenctl target --garden <garden> [--project <project> | --seed <seed>] [--shoot <shoot> [--control-plane]]
+eval "$(gardenctl kubectl-env <shell>)"
+```
+
+Why not just a shell started from k9s, like the
+[`current-ctx-terminal`](https://github.com/derailed/k9s/blob/master/plugins/current-ctx-terminal.yaml)
+plugin bundled with k9s? Such a shell shares the `gardenctl` session with the
+suspended k9s, so a `gardenctl target` in it would also move the target of that
+k9s. The new pane is its own session. And since the kubeconfig that `gardenctl`
+provides has a single context, there is no `kubectl config use-context` to
+write into your kubeconfig.
+
+The same notes as for `gardener-controlplane-split` apply to the split direction,
+the access level and the macOS permission prompt. Supported shells are bash, zsh
+and fish, taken from `$GCTL_SHELL` (which `gardenctl`'s rc file exports) or else
+`$SHELL`.
+
+**Requires:** iTerm2 on macOS, `gardenctl`, `jq`, `osascript`.
+
 ## Shortcuts
 
 Shortcuts used here: `Shift-B` (brotli), `Shift-C` (certs), `Shift-H`
-(node-shell), `Shift-M` (blame), `Shift-Y` (gardener-controlplane-split). In
-k9s v0.51.0 none of them is bound by a built-in view where these plugins apply.
+(node-shell), `Shift-M` (blame), `Shift-T` (gardener-shell-split),
+`Shift-Y` (gardener-controlplane-split). In k9s v0.51.0 none of them is bound by a
+built-in view where these plugins apply.
 (`Shift-G`, the obvious choice for Gardener, is not available: it is "Goto
 Bottom".) Check before adding a plugin: k9s skips a plugin whose key is already
 taken and shows `Plugins load failed!` instead (unless the plugin sets
 `override: true`). Plugins from other collections, such as the ones bundled in
 the k9s repo, may use the same keys. For example, `argocd.yaml` and
 `kubectl-get-in-shell.yaml` both use `Shift-B`, `eks-node-viewer.yaml` uses
-`Shift-X` on nodes, and `argocd.yaml` uses `Shift-Y` on applications (clashing
-with `gardener-controlplane-split`). The Gardener plugin applies to all views, so
-in those views you cannot install both.
+`Shift-X` on nodes, `flux.yaml` and `carvel.yaml` use `Shift-T` on their
+resources (clashing with `gardener-shell-split`), and `argocd.yaml` uses
+`Shift-Y` on applications (clashing with `gardener-controlplane-split`). The Gardener
+plugins apply to all views, so in those views you can't install both.
 
 ## Limitations
 

@@ -1,0 +1,124 @@
+# Open a shell at the current gardenctl target in a split iTerm2 pane.
+#
+# Starts your normal interactive shell in a new pane, with `kubectl` pointing at
+# the cluster that k9s is looking at (garden, seed, shoot or shoot control
+# plane, whatever gardenctl currently targets in this terminal session).
+#
+# Why a split pane and not just a shell from k9s? A child shell of k9s shares
+# the gardenctl session with k9s: running `gardenctl target ...` in it would
+# also move the target of the suspended k9s. gardenctl keeps one target per
+# terminal session (identified by $GCTL_SESSION_ID, or else $TERM_SESSION_ID)
+# and every iTerm2 pane is its own session, so the new pane gets its own
+# target, which the plugin replays:
+#   gardenctl target --garden G [--project P | --seed S] [--shoot X [--control-plane]]
+# followed by `kubectl-env`. Both are typed into the new pane's own shell, so
+# you keep your prompt, aliases and shell. Unlike a plain `kubectl config
+# use-context`, nothing is written to any kubeconfig.
+#
+# The pane is created with iTerm2's "Split Horizontally" (horizontal divider,
+# new pane below). To get side-by-side panes, change `split horizontally` to
+# `split vertically` in the AppleScript below.
+#
+# Notes:
+#   - The access level (admin/viewer) of the new pane is gardenctl's default,
+#     not the one of the pane you came from.
+#   - The first time, macOS asks whether iTerm2 may control iTerm2.
+#   - Supported shells: bash, zsh, fish (taken from $GCTL_SHELL, else $SHELL).
+#
+# Requires: iTerm2 (macOS), gardenctl, jq, osascript
+gardener-shell-split:
+  shortCut: Shift-T
+  confirm: false
+  description: Open a shell at the current gardenctl target in a split iTerm2 pane
+  scopes:
+    - all
+  command: bash
+  background: false
+  args:
+    - -c
+    - |
+      fail() {
+        echo "gardener-shell-split: $*"
+        read -r -p "Press enter to continue"
+        exit 1
+      }
+
+      [ -n "${ITERM_SESSION_ID:-}" ] || fail "must run inside iTerm2 (ITERM_SESSION_ID is not set)"
+      for tool in gardenctl jq osascript; do
+        command -v "$tool" >/dev/null 2>&1 || fail "'$tool' not found in PATH"
+      done
+
+      # gardenctl resolves the session the same way as in this k9s' shell, since
+      # the plugin inherits GCTL_SESSION_ID / TERM_SESSION_ID from k9s.
+      target="$(gardenctl target view -o json 2>&1)" || fail "gardenctl target view failed: $target"
+      field() { printf '%s' "$target" | jq -r ".$1 // empty"; }
+      garden="$(field garden)"
+      project="$(field project)"
+      seed="$(field seed)"
+      shoot="$(field shoot)"
+      controlplane="$(field controlPlane)"
+
+      [ -n "$garden" ] || fail "gardenctl has no target in this terminal session (is k9s using a gardenctl kubeconfig?)"
+
+      # These values end up in a command typed into a shell: allow DNS-like names only.
+      for v in "$garden" "$project" "$seed" "$shoot"; do
+        case "$v" in
+          *[!A-Za-z0-9._-]*) fail "refusing unexpected characters in target: $v" ;;
+        esac
+      done
+
+      # Replay the target as it is. A stored target can have both project and seed
+      # (a shoot is addressed via its project); the project is enough then.
+      targetargs="--garden $garden"
+      if [ -n "$project" ]; then
+        targetargs="$targetargs --project $project"
+      elif [ -n "$seed" ]; then
+        targetargs="$targetargs --seed $seed"
+      fi
+      [ -n "$shoot" ] && targetargs="$targetargs --shoot $shoot"
+      [ -n "$controlplane" ] && targetargs="$targetargs --control-plane"
+
+      # Typed into the new pane's own interactive shell, so use that shell's syntax.
+      # GCTL_SESSION_ID is unset so that the pane's own TERM_SESSION_ID defines the
+      # gardenctl session (otherwise a GCTL_SESSION_ID exported by the rc file would
+      # be shared with the original pane and retarget it as well).
+      shellname="${GCTL_SHELL:-}"
+      [ -n "$shellname" ] || shellname="$(basename "${SHELL:-}")"
+      case "$shellname" in
+        bash|zsh)
+          cmd="unset GCTL_SESSION_ID; gardenctl target $targetargs && eval \"\$(gardenctl kubectl-env $shellname)\""
+          ;;
+        fish)
+          cmd="set -e GCTL_SESSION_ID; gardenctl target $targetargs && gardenctl kubectl-env fish | source"
+          ;;
+        *)
+          fail "unsupported shell '$shellname' (supported: bash, zsh, fish)"
+          ;;
+      esac
+
+      read -r -d '' script <<'APPLESCRIPT'
+      on run argv
+        set sessionId to item 1 of argv
+        set paneCommand to item 2 of argv
+        tell application "iTerm2"
+          set sourceSession to missing value
+          repeat with w in windows
+            repeat with t in tabs of w
+              repeat with s in sessions of t
+                if (unique id of s) is sessionId then set sourceSession to s
+              end repeat
+            end repeat
+          end repeat
+          if sourceSession is missing value then set sourceSession to current session of current window
+          tell sourceSession
+            set newSession to (split horizontally with same profile)
+          end tell
+          tell newSession
+            select
+            write text paneCommand
+          end tell
+        end tell
+      end run
+      APPLESCRIPT
+
+      osascript -e "$script" "${ITERM_SESSION_ID#*:}" "$cmd" || fail "could not split the iTerm2 pane"
